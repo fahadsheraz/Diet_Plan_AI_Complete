@@ -161,14 +161,14 @@ def main():
     print()
     
     # Check if training data exists
-    if not os.path.exists('training_data.csv'):
-        print("[ERROR] Error: training_data.csv not found!")
+    if not os.path.exists('training_data2.csv'):
+        print("[ERROR] Error: training_data2.csv not found!")
         print("[TIP] Please run sample_data.py first to generate training data.")
         return
     
     # Load training data
     print("[FILE] Loading training data...")
-    df = pd.read_csv('training_data.csv')
+    df = pd.read_csv('training_data2.csv')
     print(f"OK Loaded {len(df)} samples")
     print()
     

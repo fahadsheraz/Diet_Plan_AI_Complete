@@ -17,9 +17,9 @@ class DietRecommender:
             self.scaler = joblib.load(f'{model_dir}/scaler.pkl')
             self.label_encoders = joblib.load(f'{model_dir}/label_encoders.pkl')
             self.feature_columns = joblib.load(f'{model_dir}/feature_columns.pkl')
-            print("✅ Model loaded successfully!")
+            print("OK Model loaded successfully!")
         except Exception as e:
-            print(f"❌ Error loading model: {e}")
+            print(f"ERROR Error loading model: {e}")
             raise
         
         # Meal database

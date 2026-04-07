@@ -1,0 +1,9 @@
+.idea/
+__pycache__/
+*.py[cod]
+
+.venv/
+.venv_final/
+
+streamlit_stdout.log
+streamlit_stderr.log

@@ -141,6 +141,32 @@ if generate_btn and model_loaded:
             # 2. Weekly Meal Plan
             st.markdown("---")
             st.header("[CALENDAR] Your 7-Day Meal Plan")
+
+            # Create full-week calendar table for download (all days + all meal times)
+            weekly_calendar_rows = []
+            for day_idx, day_data in enumerate(plan['weekly_plan'], start=1):
+                for meal in day_data['meals']:
+                    food = meal['food']
+                    weekly_calendar_rows.append({
+                        "Day": f"Day {day_idx}",
+                        "Date": day_data["date"],
+                        "Time": meal["time"],
+                        "Meal Type": meal["meal_type"],
+                        "Food Item": food["name"],
+                        "Calories (kcal)": food["calories"],
+                        "Protein (g)": food["protein"],
+                        "Carbs (g)": food["carbs"],
+                        "Fat (g)": food["fat"]
+                    })
+
+            weekly_calendar_df = pd.DataFrame(weekly_calendar_rows)
+            csv_data = weekly_calendar_df.to_csv(index=False).encode("utf-8")
+            st.download_button(
+                label="Download Full 7-Day Calendar (CSV)",
+                data=csv_data,
+                file_name=f"{first_name.strip().replace(' ', '_') or 'user'}_7_day_meal_calendar.csv",
+                mime="text/csv"
+            )
             
             # Tabs for each day
             days = [f"Day {i+1}" for i in range(7)]

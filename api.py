@@ -78,3 +78,86 @@ def generate_diet_plan(user: UserProfile):
 if __name__ == "__main__":
     # Run server locally
     uvicorn.run(app, host="0.0.0.0", port=8002)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# from myapp.models import *
+# from faker import Faker
+# import random
+
+# fake = Faker()
+
+# def seed_db(n=10) -> None:
+#     try:
+#         departments_objs = Department.objects.all()
+#         if not departments_objs.exists():
+#             print("No departments found. Please create some departments first.")
+#             return
+
+#         for i in range(n):
+#             # Select a random department
+#             if departments_objs.exists():
+#                 random_index = random.randint(0, len(departments_objs) - 1)        
+#                 dept = departments_objs[random_index]
+#             else: 
+#                 dept = None # Should be handled by top check, but safe guard
+
+#             # Generate fake data
+#             student_id_str = f'STU-0{random.randint(100, 999)}'
+#             student_name = fake.name()
+#             student_email = fake.email()
+#             student_address = fake.address()
+#             student_age = random.randint(18, 25)
+            
+#             # Create studentID object
+#             student_id_obj = studentID.objects.create(student_id=student_id_str)
+            
+#             # Create student object
+#             student.objects.create(
+#                 student_id=student_id_obj,
+#                 student_name=student_name,
+#                 student_email=student_email,
+#                 student_address=student_address,
+#                 student_age=student_age,
+#                 department=dept
+#             )
+#         print(f"Successfully seeded {n} student records.")
+#     except Exception as e:
+#         print(f"Error during seeding: {e}")
+
+
+# def create_subject_marks(n=10) -> None:
+#     try:
+#         students_objs = student.objects.all()
+#         if not students_objs.exists():
+#             print("No students found. Please create some students first.")
+#             return
+            
+#         subjects = subject.objects.all()
+#         if not subjects.exists():
+#             print("No subjects found. Please create some subjects first.")
+#             return
+
+#         for student_obj in students_objs:
+#             for sub in subjects:
+#                 subject_marks.objects.get_or_create(
+#                     student=student_obj,
+#                     subject=sub,
+#                     defaults={'marks': random.randint(0, 100)}
+#                 )
+#         print("Successfully seeded subject marks records.")
+#     except Exception as e:
+#         print(f"Error during seeding: {e}")
