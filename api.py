@@ -37,9 +37,13 @@ class UserProfile(BaseModel):
     weight_kg: float = Field(..., ge=30, le=300, description="Weight in KG")
     height_cm: float = Field(..., ge=100, le=250, description="Height in CM")
     activity_level: str = Field(..., description="sedentary, lightly_active, moderately_active, very_active, extremely_active")
-    goal: str = Field(..., description="weight_loss, weight_gain, muscle_gain, maintain_weight, blood_sugar_control, improve_energy, better_sleep, general_health, heart_health")
-    dietary_preference: str = Field("balanced_diet", description="balanced_diet, vegetarian, vegan, keto, paleo, gluten_free, dairy_free, low_carb, mediterranean")
+    goals: list = Field(..., description="List of health goals")
+    dietary_preferences: list = Field(..., description="List of dietary preferences")
     has_diabetes: bool = Field(False, description="True if user has diabetes")
+    uses_insulin: bool = Field(False, description="True if user uses insulin")
+    insulin_morning_units: float = Field(0.0, ge=0, le=100, description="Morning insulin units")
+    insulin_night_units: float = Field(0.0, ge=0, le=100, description="Night insulin units")
+    blood_sugar_level: int = Field(100, ge=50, le=400, description="Blood sugar level in mg/dL")
 
 # --- Endpoints ---
 

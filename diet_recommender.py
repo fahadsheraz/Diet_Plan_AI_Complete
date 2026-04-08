@@ -1,365 +1,471 @@
 """
-Diet Plan Recommendation Engine
-Uses trained ML model to generate personalized diet plans
+Diet plan recommendation engine backed by the Pakistani meal-plan dataset.
 """
 
-import pandas as pd
-import numpy as np
-import joblib
-import json
+from __future__ import annotations
+
 from datetime import datetime, timedelta
+import json
+import os
+
+import joblib
+import numpy as np
+import pandas as pd
+
+from diet_data_utils import (
+    DEFAULT_DATASET_PATH,
+    canonical_to_display_preference,
+    classify_meal_plan,
+    meal_plan_totals,
+    normalize_activity_level,
+    normalize_bool,
+    normalize_dataframe,
+    normalize_dietary_preference,
+    normalize_gender,
+    normalize_goal,
+)
+from train_model import MODEL_METADATA_FILENAME, train_from_dataset
+
 
 class DietRecommender:
-    def __init__(self, model_dir='models'):
-        """Initialize the recommender with trained model"""
+    def __init__(self, model_dir="models", dataset_path=DEFAULT_DATASET_PATH):
+        self.model_dir = model_dir
+        self.dataset_path = dataset_path
+        self.model = None
+        self.scaler = None
+        self.label_encoders = {}
+        self.feature_columns = []
+        self.reference_data = pd.DataFrame()
+        self.dataset_mtime = None
+
+        self.ensure_fresh_state(force_reload=True)
+
+    def _get_dataset_mtime(self) -> float:
+        if not os.path.exists(self.dataset_path):
+            raise RuntimeError(f"Dataset not found: {self.dataset_path}")
+        return os.path.getmtime(self.dataset_path)
+
+    def _get_model_metadata_path(self) -> str:
+        return os.path.join(self.model_dir, MODEL_METADATA_FILENAME)
+
+    def _read_model_metadata(self) -> dict:
+        metadata_path = self._get_model_metadata_path()
+        if not os.path.exists(metadata_path):
+            return {}
+
         try:
-            self.model = joblib.load(f'{model_dir}/diet_model.pkl')
-            self.scaler = joblib.load(f'{model_dir}/scaler.pkl')
-            self.label_encoders = joblib.load(f'{model_dir}/label_encoders.pkl')
-            self.feature_columns = joblib.load(f'{model_dir}/feature_columns.pkl')
-            print("✅ Model loaded successfully!")
-        except Exception as e:
-            print(f"❌ Error loading model: {e}")
-            raise
-        
-        # Meal database
-        self.meals = {
-            'keto': [
-                {'name': 'Grilled Salmon with Asparagus (Keto)', 'calories': 450, 'protein': 35, 'carbs': 5, 'fat': 32},
-                {'name': 'Beef Steak with Butter', 'calories': 550, 'protein': 45, 'carbs': 2, 'fat': 40},
-                {'name': 'Scrambled Eggs with Avocado', 'calories': 380, 'protein': 18, 'carbs': 4, 'fat': 30},
-                {'name': 'Chicken Salad with Olive Oil', 'calories': 400, 'protein': 30, 'carbs': 6, 'fat': 28},
-            ],
-            'mediterranean': [
-                {'name': 'Greek Salad with Feta', 'calories': 320, 'protein': 12, 'carbs': 15, 'fat': 22},
-                {'name': 'Grilled Fish with Lemon & Herbs', 'calories': 350, 'protein': 35, 'carbs': 10, 'fat': 18},
-                {'name': 'Hummus with Veggies & Whole Wheat Pita', 'calories': 380, 'protein': 14, 'carbs': 45, 'fat': 16},
-                {'name': 'Lentil Soup', 'calories': 300, 'protein': 18, 'carbs': 35, 'fat': 10},
-            ],
-            'high_protein_low_carb': [
-                {'name': 'Grilled Chicken Breast with Vegetables', 'calories': 350, 'protein': 45, 'carbs': 15, 'fat': 12},
-                {'name': 'Fish Tikka with Salad', 'calories': 320, 'protein': 40, 'carbs': 10, 'fat': 14},
-                {'name': 'Egg White Omelette with Spinach', 'calories': 180, 'protein': 25, 'carbs': 8, 'fat': 6},
-                {'name': 'Grilled Beef Kebabs', 'calories': 380, 'protein': 42, 'carbs': 12, 'fat': 18},
-                {'name': 'Tuna Salad', 'calories': 280, 'protein': 38, 'carbs': 12, 'fat': 10},
-            ],
-            'balanced': [
-                {'name': 'Chicken Biryani (Small)', 'calories': 450, 'protein': 30, 'carbs': 55, 'fat': 12},
-                {'name': 'Daal Chawal with Vegetables', 'calories': 400, 'protein': 18, 'carbs': 65, 'fat': 8},
-                {'name': 'Roti with Chicken Curry', 'calories': 420, 'protein': 32, 'carbs': 48, 'fat': 14},
-                {'name': 'Rice with Fish Curry', 'calories': 410, 'protein': 28, 'carbs': 52, 'fat': 12},
-                {'name': 'Chicken Karahi with Naan', 'calories': 480, 'protein': 35, 'carbs': 50, 'fat': 16},
-            ],
-            'high_carb_moderate_protein': [
-                {'name': 'Pasta with Chicken', 'calories': 520, 'protein': 28, 'carbs': 72, 'fat': 14},
-                {'name': 'Rice with Daal and Vegetables', 'calories': 480, 'protein': 20, 'carbs': 78, 'fat': 10},
-                {'name': 'Whole Wheat Paratha with Yogurt', 'calories': 380, 'protein': 15, 'carbs': 58, 'fat': 12},
-                {'name': 'Oatmeal with Fruits and Nuts', 'calories': 350, 'protein': 12, 'carbs': 62, 'fat': 8},
-            ],
-            'low_calorie': [
-                {'name': 'Vegetable Salad with Grilled Chicken', 'calories': 250, 'protein': 28, 'carbs': 18, 'fat': 8},
-                {'name': 'Vegetable Soup', 'calories': 180, 'protein': 8, 'carbs': 25, 'fat': 5},
-                {'name': 'Grilled Fish with Steamed Vegetables', 'calories': 280, 'protein': 32, 'carbs': 15, 'fat': 10},
-                {'name': 'Fruit Salad with Yogurt', 'calories': 200, 'protein': 8, 'carbs': 35, 'fat': 4},
-                {'name': 'Chicken Soup with Vegetables', 'calories': 220, 'protein': 22, 'carbs': 20, 'fat': 6},
-            ],
-            'high_calorie': [
-                {'name': 'Chicken Biryani (Large)', 'calories': 750, 'protein': 42, 'carbs': 88, 'fat': 24},
-                {'name': 'Beef Nihari with Naan', 'calories': 820, 'protein': 48, 'carbs': 72, 'fat': 35},
-                {'name': 'Mutton Karahi with Rice', 'calories': 780, 'protein': 45, 'carbs': 68, 'fat': 38},
-                {'name': 'Pasta with Cream Sauce', 'calories': 680, 'protein': 25, 'carbs': 82, 'fat': 28},
-                {'name': 'Chicken Tikka Masala with Rice', 'calories': 720, 'protein': 40, 'carbs': 75, 'fat': 26},
-            ],
-            'vegetarian': [
-                {'name': 'Daal with Rice and Vegetables', 'calories': 420, 'protein': 18, 'carbs': 68, 'fat': 9},
-                {'name': 'Paneer Tikka with Roti', 'calories': 380, 'protein': 22, 'carbs': 42, 'fat': 14},
-                {'name': 'Vegetable Biryani', 'calories': 450, 'protein': 12, 'carbs': 72, 'fat': 12},
-                {'name': 'Chana Masala with Rice', 'calories': 410, 'protein': 16, 'carbs': 65, 'fat': 10},
-                {'name': 'Palak Paneer', 'calories': 390, 'protein': 20, 'carbs': 15, 'fat': 25},
-            ],
-            'paleo': [
-                {'name': 'Grilled Chicken & Sweet Potato', 'calories': 450, 'protein': 40, 'carbs': 35, 'fat': 12},
-                {'name': 'Beef Stir Fry with Veggies', 'calories': 480, 'protein': 42, 'carbs': 20, 'fat': 22},
-                {'name': 'Baked Salmon with Broccoli', 'calories': 420, 'protein': 38, 'carbs': 12, 'fat': 20},
-                {'name': 'Fruit & Nut Mix Bowl', 'calories': 350, 'protein': 10, 'carbs': 40, 'fat': 18},
-            ],
-            'diabetic_friendly': [
-                {'name': 'Grilled Chicken with Brown Rice', 'calories': 380, 'protein': 35, 'carbs': 38, 'fat': 10},
-                {'name': 'Fish with Quinoa and Vegetables', 'calories': 350, 'protein': 32, 'carbs': 35, 'fat': 11},
-                {'name': 'Daal with Vegetables (No Rice)', 'calories': 280, 'protein': 18, 'carbs': 32, 'fat': 8},
-                {'name': 'Egg Curry with Cauliflower Rice', 'calories': 320, 'protein': 24, 'carbs': 22, 'fat': 16},
-                {'name': 'Grilled Fish with Salad', 'calories': 300, 'protein': 36, 'carbs': 18, 'fat': 12},
-            ]
-        }
-        
-        self.snacks = [
-            {'name': 'Apple with Almonds', 'calories': 150, 'protein': 4, 'carbs': 20, 'fat': 7},
-            {'name': 'Greek Yogurt', 'calories': 120, 'protein': 15, 'carbs': 10, 'fat': 3},
-            {'name': 'Protein Shake', 'calories': 180, 'protein': 25, 'carbs': 12, 'fat': 4},
-            {'name': 'Mixed Nuts (30g)', 'calories': 200, 'protein': 6, 'carbs': 8, 'fat': 16},
-            {'name': 'Banana with Peanut Butter', 'calories': 220, 'protein': 7, 'carbs': 28, 'fat': 10},
-            {'name': 'Boiled Eggs (2)', 'calories': 140, 'protein': 12, 'carbs': 2, 'fat': 10},
-            {'name': 'Fruit Smoothie', 'calories': 180, 'protein': 6, 'carbs': 32, 'fat': 4},
-            {'name': 'Keto Fat Bomb (Coconut)', 'calories': 180, 'protein': 2, 'carbs': 2, 'fat': 18},
-            {'name': 'Carrot Sticks with Hummus', 'calories': 140, 'protein': 4, 'carbs': 18, 'fat': 7},
+            with open(metadata_path, "r", encoding="utf-8") as metadata_file:
+                return json.load(metadata_file)
+        except Exception:
+            return {}
+
+    def _has_model_artifacts(self) -> bool:
+        required_artifacts = [
+            os.path.join(self.model_dir, "diet_model.pkl"),
+            os.path.join(self.model_dir, "scaler.pkl"),
+            os.path.join(self.model_dir, "label_encoders.pkl"),
+            os.path.join(self.model_dir, "feature_columns.pkl"),
         ]
-    
+        return all(os.path.exists(path) for path in required_artifacts)
+
+    def _model_is_stale(self, dataset_mtime: float) -> bool:
+        if not self._has_model_artifacts():
+            return True
+
+        metadata = self._read_model_metadata()
+        metadata_dataset_mtime = metadata.get("dataset_mtime")
+        if metadata_dataset_mtime is not None:
+            return float(metadata_dataset_mtime) != float(dataset_mtime)
+
+        artifact_paths = [
+            os.path.join(self.model_dir, "diet_model.pkl"),
+            os.path.join(self.model_dir, "scaler.pkl"),
+            os.path.join(self.model_dir, "label_encoders.pkl"),
+            os.path.join(self.model_dir, "feature_columns.pkl"),
+        ]
+        newest_artifact_mtime = min(os.path.getmtime(path) for path in artifact_paths)
+        return newest_artifact_mtime < dataset_mtime
+
+    def ensure_fresh_state(self, force_reload=False):
+        dataset_mtime = self._get_dataset_mtime()
+        dataset_changed = self.dataset_mtime is None or self.dataset_mtime != dataset_mtime
+        should_retrain = self._model_is_stale(dataset_mtime)
+
+        if should_retrain:
+            print("Dataset change detected. Auto-training model...")
+            accuracy = train_from_dataset(dataset_path=self.dataset_path, model_dir=self.model_dir)
+            if accuracy is None:
+                raise RuntimeError("Auto-training failed because the dataset could not be loaded.")
+            force_reload = True
+
+        if force_reload or dataset_changed or self.model is None or self.reference_data.empty:
+            self._load_model_artifacts(self.model_dir)
+            self.reference_data = self._load_reference_data(self.dataset_path)
+            self.dataset_mtime = dataset_mtime
+
+    def _load_model_artifacts(self, model_dir: str):
+        try:
+            self.model = joblib.load(f"{model_dir}/diet_model.pkl")
+            self.scaler = joblib.load(f"{model_dir}/scaler.pkl")
+            self.label_encoders = joblib.load(f"{model_dir}/label_encoders.pkl")
+            self.feature_columns = joblib.load(f"{model_dir}/feature_columns.pkl")
+
+            if hasattr(self.model, "n_jobs"):
+                self.model.n_jobs = 1
+
+            print("Model loaded successfully.")
+        except Exception as exc:
+            print(f"Error loading model: {exc}")
+            raise
+
+    def _load_reference_data(self, dataset_path: str) -> pd.DataFrame:
+        try:
+            raw_df = pd.read_csv(dataset_path)
+        except Exception as exc:
+            raise RuntimeError(f"Unable to load recommendation dataset: {exc}") from exc
+
+        data = normalize_dataframe(raw_df)
+        if data.empty:
+            raise RuntimeError("Recommendation dataset is empty.")
+
+        print(f"Loaded {len(data)} reference meal plans from dataset.")
+        return data
+
     def calculate_bmr(self, weight, height, age, gender):
-        """Calculate Basal Metabolic Rate"""
-        if gender.lower() == 'male':
-            bmr = 10 * weight + 6.25 * height - 5 * age + 5
-        else:
-            bmr = 10 * weight + 6.25 * height - 5 * age - 161
-        return bmr
-    
+        if gender == "male":
+            return 10 * weight + 6.25 * height - 5 * age + 5
+        return 10 * weight + 6.25 * height - 5 * age - 161
+
     def calculate_tdee(self, bmr, activity_level):
-        """Calculate Total Daily Energy Expenditure"""
         activity_multipliers = {
-            'sedentary': 1.2,
-            'lightly_active': 1.375,
-            'moderately_active': 1.55,
-            'very_active': 1.725,
-            'extremely_active': 1.9
+            "sedentary": 1.2,
+            "lightly_active": 1.375,
+            "moderately_active": 1.55,
+            "very_active": 1.725,
+            "extremely_active": 1.9,
         }
-        return bmr * activity_multipliers.get(activity_level.lower(), 1.2)
-    
+        return bmr * activity_multipliers.get(activity_level, 1.2)
+
     def calculate_target_calories(self, tdee, goal):
-        """Calculate target calories based on goal"""
-        goal = goal.lower()
-        if goal == 'weight_loss':
+        if goal == "weight_loss":
             return tdee - 500
-        elif goal in ['weight_gain', 'muscle_gain']:
-            return tdee + 300
-        elif goal in ['maintain_weight', 'improve_energy', 'general_health', 'heart_health', 'better_sleep', 'blood_sugar_control']:
-            return tdee
-        else:
-            return tdee
-    
-    def prepare_user_features(self, user_profile):
-        """Prepare user features for prediction"""
-        user_profile['goal'] = user_profile['goal'].lower()
-        
-        # Calculate metrics
-        bmi = user_profile['weight_kg'] / ((user_profile['height_cm']/100) ** 2)
-        bmr = self.calculate_bmr(
-            user_profile['weight_kg'],
-            user_profile['height_cm'],
-            user_profile['age'],
-            user_profile['gender']
+        if goal in {"weight_gain", "muscle_gain"}:
+            return tdee + 500
+        return tdee
+
+    def _normalize_user_profile(self, user_profile):
+        profile = dict(user_profile)
+
+        raw_goals = profile.get("goals", profile.get("goal", "general_health"))
+        if not isinstance(raw_goals, list):
+            raw_goals = [raw_goals]
+        normalized_goals = []
+        for goal in raw_goals:
+            normalized_goal = normalize_goal(goal)
+            if normalized_goal and normalized_goal not in normalized_goals:
+                normalized_goals.append(normalized_goal)
+        if not normalized_goals:
+            normalized_goals = ["general_health"]
+        primary_goal = normalized_goals[0]
+
+        raw_dietary_prefs = profile.get(
+            "dietary_preferences",
+            profile.get("dietary_preference", "balanced"),
         )
-        tdee = self.calculate_tdee(bmr, user_profile['activity_level'])
-        target_calories = self.calculate_target_calories(tdee, user_profile['goal'])
-        
-        # Create feature dictionary
-        features = {
-            'age': user_profile['age'],
-            'weight_kg': user_profile['weight_kg'],
-            'height_cm': user_profile['height_cm'],
-            'bmi': bmi,
-            'gender_encoded': self.label_encoders['gender'].transform([user_profile['gender']])[0],
-            'activity_level_encoded': self.label_encoders['activity_level'].transform([user_profile['activity_level']])[0],
-            'goal_encoded': self.label_encoders['goal'].transform([user_profile['goal']])[0],
-            'dietary_preference_encoded': self.label_encoders['dietary_preference'].transform([user_profile['dietary_preference']])[0],
-            'has_diabetes_int': int(user_profile.get('has_diabetes', False)),
-            'bmr': bmr,
-            'tdee': tdee,
-            'target_calories': target_calories
-        }
-        
-        # Create DataFrame with correct column order
-        X = pd.DataFrame([features])[self.feature_columns]
-        
-        # Scale features
-        X_scaled = self.scaler.transform(X)
-        
-        return X_scaled, target_calories, bmi, bmr, tdee
-    
-    def generate_meal_plan(self, user_profile, num_days=7):
-        """Generate personalized meal plan for multiple days"""
-        # Prepare features and predict
-        X_scaled, target_calories, bmi, bmr, tdee = self.prepare_user_features(user_profile)
-        plan_type = self.model.predict(X_scaled)[0]
-        
-        # Determine meal category
-        goal = user_profile.get('goal', '').lower()
-        diet_pref = user_profile['dietary_preference']
-        has_diabetes = user_profile.get('has_diabetes', False)
-        
-        # Logic to select meal category based on extensive preferences
-        if diet_pref == 'keto':
-            primary_category = 'keto'
-        elif diet_pref == 'paleo':
-            primary_category = 'paleo'
-        elif diet_pref == 'mediterranean':
-            primary_category = 'mediterranean'
-        elif has_diabetes or goal == 'blood_sugar_control' or diet_pref == 'low_carb':
-            primary_category = 'diabetic_friendly'
-        elif diet_pref in ['vegetarian', 'vegan']:
-            primary_category = 'vegetarian'
-        elif goal == 'weight_loss':
-            primary_category = 'low_calorie'
-        elif goal in ['weight_gain', 'muscle_gain']:
-            primary_category = 'high_calorie'
-        elif goal == 'heart_health':
-            primary_category = 'balanced'
-        elif plan_type == 'low_calorie_plan':
-            primary_category = 'low_calorie'
-        elif plan_type == 'high_calorie_plan':
-            primary_category = 'high_calorie'
-        elif plan_type == 'high_protein_plan':
-            primary_category = 'high_protein_low_carb'
-        elif plan_type == 'high_carb_plan':
-            primary_category = 'high_carb_moderate_protein'
+        if not isinstance(raw_dietary_prefs, list):
+            raw_dietary_prefs = [raw_dietary_prefs]
+        normalized_dietary_prefs = []
+        for pref in raw_dietary_prefs:
+            normalized_pref = normalize_dietary_preference(pref)
+            if normalized_pref and normalized_pref not in normalized_dietary_prefs:
+                normalized_dietary_prefs.append(normalized_pref)
+        if not normalized_dietary_prefs:
+            normalized_dietary_prefs = ["balanced"]
+        primary_pref = normalized_dietary_prefs[0]
+
+        profile["age"] = int(profile.get("age", 25))
+        profile["gender"] = normalize_gender(profile.get("gender", "male"))
+        profile["weight_kg"] = float(profile.get("weight_kg", 70))
+        profile["height_cm"] = float(profile.get("height_cm", 170))
+        profile["activity_level"] = normalize_activity_level(profile.get("activity_level", "moderately_active"))
+        profile["goal"] = normalize_goal(primary_goal)
+        profile["goals"] = normalized_goals
+        profile["dietary_preference"] = normalize_dietary_preference(primary_pref)
+        profile["dietary_preferences"] = normalized_dietary_prefs
+        profile["has_diabetes"] = normalize_bool(profile.get("has_diabetes", False))
+        profile["uses_insulin"] = normalize_bool(profile.get("uses_insulin", False))
+        profile["insulin_morning_units"] = float(profile.get("insulin_morning_units", 0.0) or 0.0)
+        profile["insulin_night_units"] = float(profile.get("insulin_night_units", 0.0) or 0.0)
+        profile["blood_sugar_level"] = int(float(profile.get("blood_sugar_level", 100) or 100))
+
+        if profile["uses_insulin"]:
+            profile["has_diabetes"] = True
         else:
-            primary_category = 'balanced'
-        
-        # Generate daily plans
-        weekly_plan = []
-        available_meals = self.meals.get(primary_category, self.meals['balanced'])
-        
-        for day in range(num_days):
-            daily_meals = []
-            
-            # Breakfast
-            breakfast = np.random.choice(available_meals)
-            daily_meals.append({
-                'meal_type': 'Breakfast',
-                'time': '08:00 AM',
-                'food': breakfast
-            })
-            
-            # Morning Snack
-            snack1 = np.random.choice(self.snacks)
-            daily_meals.append({
-                'meal_type': 'Morning Snack',
-                'time': '11:00 AM',
-                'food': snack1
-            })
-            
-            # Lunch
-            lunch = np.random.choice(available_meals)
-            daily_meals.append({
-                'meal_type': 'Lunch',
-                'time': '01:00 PM',
-                'food': lunch
-            })
-            
-            # Evening Snack
-            snack2 = np.random.choice(self.snacks)
-            daily_meals.append({
-                'meal_type': 'Evening Snack',
-                'time': '05:00 PM',
-                'food': snack2
-            })
-            
-            # Dinner
-            dinner = np.random.choice(available_meals)
-            daily_meals.append({
-                'meal_type': 'Dinner',
-                'time': '08:00 PM',
-                'food': dinner
-            })
-            
-            # Calculate daily totals
-            total_calories = sum([meal['food']['calories'] for meal in daily_meals])
-            total_protein = sum([meal['food']['protein'] for meal in daily_meals])
-            total_carbs = sum([meal['food']['carbs'] for meal in daily_meals])
-            total_fat = sum([meal['food']['fat'] for meal in daily_meals])
-            
-            weekly_plan.append({
-                'day': day + 1,
-                'date': (datetime.now() + timedelta(days=day)).strftime('%Y-%m-%d'),
-                'meals': daily_meals,
-                'daily_totals': {
-                    'calories': round(total_calories, 2),
-                    'protein': round(total_protein, 2),
-                    'carbs': round(total_carbs, 2),
-                    'fat': round(total_fat, 2)
-                }
-            })
-        
-        return {
-            'user_profile': user_profile,
-            'health_metrics': {
-                'bmi': round(bmi, 2),
-                'bmr': round(bmr, 2),
-                'tdee': round(tdee, 2),
-                'target_calories': round(target_calories, 2)
-            },
-            'recommended_plan_type': plan_type,
-            'meal_category': primary_category,
-            'weekly_plan': weekly_plan
+            profile["insulin_morning_units"] = 0.0
+            profile["insulin_night_units"] = 0.0
+
+        return profile
+
+    def _encode_value(self, encoder_name: str, value: str) -> int:
+        encoder = self.label_encoders[encoder_name]
+        classes = list(encoder.classes_)
+
+        if value not in classes:
+            value = classes[0]
+
+        return int(encoder.transform([value])[0])
+
+    def prepare_user_features(self, user_profile):
+        profile = self._normalize_user_profile(user_profile)
+
+        bmi = profile["weight_kg"] / ((profile["height_cm"] / 100) ** 2)
+        bmr = self.calculate_bmr(
+            profile["weight_kg"],
+            profile["height_cm"],
+            profile["age"],
+            profile["gender"],
+        )
+        tdee = self.calculate_tdee(bmr, profile["activity_level"])
+        target_calories = self.calculate_target_calories(tdee, profile["goal"])
+
+        features = {
+            "age": profile["age"],
+            "weight_kg": profile["weight_kg"],
+            "height_cm": profile["height_cm"],
+            "bmi": bmi,
+            "gender_encoded": self._encode_value("gender", profile["gender"]),
+            "activity_level_encoded": self._encode_value("activity_level", profile["activity_level"]),
+            "goal_encoded": self._encode_value("goal", profile["goal"]),
+            "dietary_preference_encoded": self._encode_value(
+                "dietary_preference",
+                profile["dietary_preference"],
+            ),
+            "has_diabetes_int": int(profile["has_diabetes"]),
+            "uses_insulin_int": int(profile["uses_insulin"]),
+            "insulin_morning_units": profile["insulin_morning_units"],
+            "insulin_night_units": profile["insulin_night_units"],
+            "blood_sugar_level": profile["blood_sugar_level"],
+            "bmr": bmr,
+            "tdee": tdee,
+            "target_calories": target_calories,
         }
-    
+
+        X = pd.DataFrame([features])[self.feature_columns].fillna(0)
+        X_scaled = self.scaler.transform(X)
+
+        return profile, X_scaled, target_calories, bmi, bmr, tdee
+
+    def _filter_candidates(self, profile: dict, num_days: int) -> pd.DataFrame:
+        candidates = self.reference_data.copy()
+        selected_preferences = set(profile["dietary_preferences"])
+        selected_goals = set(profile["goals"])
+
+        exact_preference = candidates[candidates["dietary_preference"].isin(selected_preferences)]
+        if not exact_preference.empty:
+            candidates = exact_preference
+
+        exact_goal = candidates[candidates["goal"].isin(selected_goals)]
+        if len(exact_goal) >= min(num_days, 3):
+            candidates = exact_goal
+
+        diabetes_match = candidates[candidates["has_diabetes"] == profile["has_diabetes"]]
+        if len(diabetes_match) >= min(num_days, 3):
+            candidates = diabetes_match
+
+        insulin_match = candidates[candidates["uses_insulin"] == profile["uses_insulin"]]
+        if len(insulin_match) >= min(num_days, 2):
+            candidates = insulin_match
+
+        return candidates
+
+    def _rank_candidates(
+        self,
+        candidates: pd.DataFrame,
+        profile: dict,
+        predicted_plan_type: str,
+        target_calories: float,
+        bmi: float,
+    ) -> pd.DataFrame:
+        ranked = candidates.copy()
+        selected_preferences = set(profile["dietary_preferences"])
+        selected_goals = set(profile["goals"])
+
+        ranked["target_calorie_gap"] = (ranked["target_calories"] - target_calories).abs()
+        ranked["bmi_gap"] = (ranked["bmi"] - bmi).abs()
+        ranked["blood_sugar_gap"] = (
+            ranked["blood_sugar_level"] - profile["blood_sugar_level"]
+        ).abs()
+        ranked["age_gap"] = (ranked["age"] - profile["age"]).abs()
+
+        ranked["score"] = 0.0
+        ranked["score"] += np.where(
+            ranked["dietary_preference"].isin(selected_preferences), 35, 0
+        )
+        ranked["score"] += np.where(
+            ranked["dietary_preference"] == profile["dietary_preference"], 10, 0
+        )
+        ranked["score"] += np.where(ranked["goal"].isin(selected_goals), 15, 0)
+        ranked["score"] += np.where(ranked["goal"] == profile["goal"], 5, 0)
+        ranked["score"] += np.where(
+            ranked["recommended_plan_type"] == predicted_plan_type, 18, 0
+        )
+        ranked["score"] += np.where(
+            ranked["has_diabetes"] == profile["has_diabetes"], 12, 0
+        )
+        ranked["score"] += np.where(
+            ranked["uses_insulin"] == profile["uses_insulin"], 10, 0
+        )
+        ranked["score"] += np.where(
+            ranked["activity_level"] == profile["activity_level"], 8, 0
+        )
+        ranked["score"] += np.where(ranked["gender"] == profile["gender"], 4, 0)
+        ranked["score"] += np.clip(25 - (ranked["target_calorie_gap"] / 120), 0, None)
+        ranked["score"] += np.clip(10 - (ranked["bmi_gap"] * 2.5), 0, None)
+        ranked["score"] += np.clip(8 - (ranked["age_gap"] / 6), 0, None)
+        ranked["score"] += np.clip(8 - (ranked["blood_sugar_gap"] / 25), 0, None)
+
+        return ranked.sort_values(
+            by=["score", "target_calorie_gap", "bmi_gap", "blood_sugar_gap"],
+            ascending=[False, True, True, True],
+        )
+
+    def _meal_type_label(self, meal_type: str) -> str:
+        labels = {
+            "breakfast": "Breakfast",
+            "lunch": "Lunch",
+            "dinner": "Dinner",
+            "snack_1": "Morning Snack",
+            "snack_2": "Evening Snack",
+        }
+        return labels.get(meal_type, meal_type.replace("_", " ").title())
+
+    def _meal_time(self, meal_type: str) -> str:
+        times = {
+            "breakfast": "08:00 AM",
+            "snack_1": "11:00 AM",
+            "lunch": "01:00 PM",
+            "snack_2": "05:00 PM",
+            "dinner": "08:00 PM",
+        }
+        return times.get(meal_type, "09:00 AM")
+
+    def _build_weekly_plan(self, ranked_candidates: pd.DataFrame, num_days: int):
+        unique_candidates = ranked_candidates.drop_duplicates("meal_signature")
+        if unique_candidates.empty:
+            unique_candidates = self.reference_data.drop_duplicates("meal_signature")
+
+        selected_rows = unique_candidates.head(max(num_days, 1)).reset_index(drop=True)
+        weekly_plan = []
+
+        for day in range(num_days):
+            source_row = selected_rows.iloc[day % len(selected_rows)]
+            parsed_meal_plan = source_row["parsed_meal_plan"]
+
+            meals = []
+            for item in parsed_meal_plan:
+                meal_type = item.get("type", "meal")
+                meals.append(
+                    {
+                        "meal_type": self._meal_type_label(meal_type),
+                        "time": self._meal_time(meal_type),
+                        "food": item.get("meal", {}),
+                    }
+                )
+
+            weekly_plan.append(
+                {
+                    "day": day + 1,
+                    "date": (datetime.now() + timedelta(days=day)).strftime("%Y-%m-%d"),
+                    "meals": meals,
+                    "daily_totals": meal_plan_totals(parsed_meal_plan),
+                    "source_user_id": source_row.get("user_id", ""),
+                }
+            )
+
+        return weekly_plan
+
+    def generate_meal_plan(self, user_profile, num_days=7):
+        self.ensure_fresh_state()
+        profile, X_scaled, target_calories, bmi, bmr, tdee = self.prepare_user_features(
+            user_profile
+        )
+        predicted_plan_type = self.model.predict(X_scaled)[0]
+
+        candidates = self._filter_candidates(profile, num_days)
+        ranked_candidates = self._rank_candidates(
+            candidates,
+            profile,
+            predicted_plan_type,
+            target_calories,
+            bmi,
+        )
+        weekly_plan = self._build_weekly_plan(ranked_candidates, num_days)
+
+        return {
+            "user_profile": profile,
+            "health_metrics": {
+                "bmi": round(bmi, 2),
+                "bmr": round(bmr, 2),
+                "tdee": round(tdee, 2),
+                "target_calories": round(target_calories, 2),
+            },
+            "health_conditions": {
+                "has_diabetes": profile["has_diabetes"],
+                "uses_insulin": profile["uses_insulin"],
+                "insulin_morning": profile["insulin_morning_units"],
+                "insulin_night": profile["insulin_night_units"],
+                "blood_sugar_level": profile["blood_sugar_level"],
+            },
+            "recommended_plan_type": predicted_plan_type,
+            "meal_category": ", ".join(
+                canonical_to_display_preference(pref)
+                for pref in profile["dietary_preferences"]
+            ),
+            "weekly_plan": weekly_plan,
+        }
+
     def print_meal_plan(self, recommendation):
-        """Print meal plan in a readable format"""
-        print("\n" + "="*80)
-        print("[DIET]  PERSONALIZED DIET PLAN RECOMMENDATION")
-        print("="*80)
-        
-        # User Profile
-        profile = recommendation['user_profile']
-        print(f"\n[USER] User Profile:")
-        print(f"   Age: {profile['age']} years")
-        print(f"   Gender: {profile['gender'].title()}")
-        print(f"   Weight: {profile['weight_kg']} kg")
-        print(f"   Height: {profile['height_cm']} cm")
-        print(f"   Activity Level: {profile['activity_level'].replace('_', ' ').title()}")
-        print(f"   Goal: {profile['goal'].replace('_', ' ').title()}")
-        print(f"   Dietary Preference: {profile['dietary_preference'].replace('_', ' ').title()}")
-        print(f"   Diabetes: {'Yes' if profile.get('has_diabetes', False) else 'No'}")
-        
-        # Health Metrics
-        metrics = recommendation['health_metrics']
-        print(f"\n[DATA] Health Metrics:")
-        print(f"   BMI: {metrics['bmi']}")
-        print(f"   BMR: {metrics['bmr']} calories/day")
-        print(f"   TDEE: {metrics['tdee']} calories/day")
-        print(f"   Target Calories: {metrics['target_calories']} calories/day")
-        
-        # Recommendation
-        print(f"\n[TARGET] Recommended Plan Type: {recommendation['recommended_plan_type'].replace('_', ' ').title()}")
-        print(f"[MEAL] Meal Category: {recommendation['meal_category'].replace('_', ' ').title()}")
-        
-        # Weekly Plan
-        print(f"\n[CALENDAR] 7-DAY MEAL PLAN:")
-        print("="*80)
-        
-        for day_plan in recommendation['weekly_plan']:
-            print(f"\n[DAY] Day {day_plan['day']} - {day_plan['date']}")
-            print("-"*80)
-            
-            for meal in day_plan['meals']:
-                food = meal['food']
-                print(f"\n   {meal['meal_type']} ({meal['time']}):")
-                print(f"   [DIET]  {food['name']}")
-                print(f"   [DATA] Calories: {food['calories']} | Protein: {food['protein']}g | Carbs: {food['carbs']}g | Fat: {food['fat']}g")
-            
-            totals = day_plan['daily_totals']
-            print(f"\n   OK Daily Totals:")
-            print(f"   [DATA] Calories: {totals['calories']} | Protein: {totals['protein']}g | Carbs: {totals['carbs']}g | Fat: {totals['fat']}g")
-            print("-"*80)
-        
-        print("\n" + "="*80)
-        print("OK Meal plan generated successfully!")
-        print("="*80 + "\n")
+        print("\n" + "=" * 80)
+        print("PAKISTANI PERSONALIZED DIET PLAN")
+        print("=" * 80)
+
+        profile = recommendation["user_profile"]
+        print(f"Goal: {profile['goal']}")
+        print(f"Dietary preference: {profile['dietary_preference']}")
+        print(f"Recommended plan type: {recommendation['recommended_plan_type']}")
+
+        for day_plan in recommendation["weekly_plan"]:
+            print(f"\nDay {day_plan['day']} - {day_plan['date']}")
+            print("-" * 80)
+            for meal in day_plan["meals"]:
+                food = meal["food"]
+                print(
+                    f"{meal['meal_type']} ({meal['time']}): {food.get('name', 'Meal')} "
+                    f"| Calories: {food.get('calories', 0)} "
+                    f"| Protein: {food.get('protein', 0)}g "
+                    f"| Carbs: {food.get('carbs', 0)}g "
+                    f"| Fat: {food.get('fat', 0)}g"
+                )
+            print(f"Daily totals: {day_plan['daily_totals']}")
 
 
 if __name__ == "__main__":
-    # Example usage
     recommender = DietRecommender()
-    
-    # Example user profile
-    user = {
-        'age': 30,
-        'gender': 'male',
-        'weight_kg': 75,
-        'height_cm': 175,
-        'activity_level': 'moderately_active',
-        'goal': 'muscle_gain',
-        'dietary_preference': 'none',
-        'has_diabetes': False
+
+    sample_user = {
+        "age": 30,
+        "gender": "male",
+        "weight_kg": 80,
+        "height_cm": 175,
+        "activity_level": "moderately_active",
+        "goals": ["blood_sugar_control"],
+        "dietary_preferences": ["heart_healthy"],
+        "has_diabetes": True,
+        "uses_insulin": True,
+        "insulin_morning_units": 20,
+        "insulin_night_units": 12,
+        "blood_sugar_level": 145,
     }
-    
-    recommendation = recommender.generate_meal_plan(user, num_days=7)
+
+    recommendation = recommender.generate_meal_plan(sample_user, num_days=3)
     recommender.print_meal_plan(recommendation)

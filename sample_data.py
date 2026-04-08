@@ -177,7 +177,64 @@ class DietDataGenerator:
         
         return meal_plan
 
-    def generate_training_data(self, num_samples=1000):
+    def generate_training_data(self, num_samples=2000):
+        """Generate synthetic training data"""
+        data = []
+        
+        for i in range(num_samples):
+            # Generate random features
+            age = np.random.randint(18, 80)
+            gender = np.random.choice(['male', 'female'])
+            weight = np.random.uniform(50, 150)
+            height = np.random.uniform(150, 200)
+            activity_level = np.random.choice(self.activity_levels)
+            goal = np.random.choice(self.goals)
+            dietary_pref = np.random.choice(self.dietary_preferences)
+            has_diabetes = np.random.choice([True, False], p=[0.2, 0.8])
+            
+            # Insulin fields
+            uses_insulin = has_diabetes and np.random.choice([True, False], p=[0.6, 0.4])
+            insulin_morning = np.random.uniform(0, 50) if uses_insulin else 0.0
+            insulin_night = np.random.uniform(0, 50) if uses_insulin else 0.0
+            
+            # Blood sugar level
+            if has_diabetes:
+                blood_sugar = np.random.randint(100, 300)
+            else:
+                blood_sugar = np.random.randint(70, 130)
+            
+            # Calculate metrics
+            bmr = self.calculate_bmr(weight, height, age, gender)
+            tdee = self.calculate_tdee(bmr, activity_level)
+            target_calories = self.calculate_target_calories(tdee, goal)
+            bmi = weight / ((height/100) ** 2)
+            
+            # Generate meal plan
+            meal_plan = self.generate_meal_plan(target_calories, goal, dietary_pref, has_diabetes)
+            
+            # Create data entry
+            data.append({
+                'user_id': f'user_{i+1}',
+                'age': age,
+                'gender': gender,
+                'weight_kg': weight,
+                'height_cm': height,
+                'bmi': round(bmi, 2),
+                'activity_level': activity_level,
+                'goal': goal,
+                'dietary_preference': dietary_pref,
+                'has_diabetes': has_diabetes,
+                'uses_insulin': uses_insulin,
+                'insulin_morning_units': round(insulin_morning, 2),
+                'insulin_night_units': round(insulin_night, 2),
+                'blood_sugar_level': blood_sugar,
+                'bmr': round(bmr, 2),
+                'tdee': round(tdee, 2),
+                'target_calories': round(target_calories, 2),
+                'meal_plan': json.dumps(meal_plan)
+            })
+        
+        return pd.DataFrame(data)
         """Generate training dataset"""
         data = []
         

@@ -12,6 +12,7 @@ python-dotenv>=1.0.0
 
 # Web UI
 streamlit>=1.30.0
+plotly>=5.17.0
 
 # API
 fastapi>=0.109.0
